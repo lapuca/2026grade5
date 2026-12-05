@@ -1,0 +1,6 @@
+{
+  "name": "학급 분반 플래너",
+  "description": "남녀 분리 배정, 학생 특성 균형, 분리·동반 규칙 및 실시간 수동 조정을 지원하는 학교 학급 분반 프로그램",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
