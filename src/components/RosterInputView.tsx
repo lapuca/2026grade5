@@ -1,16 +1,26 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ClipboardPaste,
   Download,
   FileSpreadsheet,
+  Link2,
   Plus,
   Search,
   SlidersHorizontal,
   Trash2,
+  Unlink,
   X,
 } from 'lucide-react';
-import { Gender, Student, TraitDefinition, TraitId } from '../types';
+import {
+  Gender,
+  getConstraintStudentIds,
+  PairConstraint,
+  Student,
+  TraitDefinition,
+  TraitId,
+} from '../types';
 import {
   buildTraitMap,
   getTraitsForGender,
@@ -24,6 +34,7 @@ import {
 
 interface RosterInputViewProps {
   students: Student[];
+  constraints: PairConstraint[];
   traitDefs: TraitDefinition[];
   sourceClassCount: number;
   onAddStudent: (student: Omit<Student, 'id' | 'assignedClass' | 'locked'>) => void;
@@ -32,10 +43,12 @@ interface RosterInputViewProps {
   onDeleteStudent: (id: string) => void;
   onClearAll: () => void;
   onOpenTraitManager: () => void;
+  onAddConstraint: (constraint: Omit<PairConstraint, 'id'>) => void;
 }
 
 export function RosterInputView({
   students,
+  constraints,
   traitDefs,
   sourceClassCount,
   onAddStudent,
@@ -44,11 +57,16 @@ export function RosterInputView({
   onDeleteStudent,
   onClearAll,
   onOpenTraitManager,
+  onAddConstraint,
 }: RosterInputViewProps) {
   const [selectedClassFilter, setSelectedClassFilter] = useState<number | 'all'>('all');
   const [genderFilter, setGenderFilter] = useState<Gender | 'all'>('all');
   const [traitFilter, setTraitFilter] = useState<TraitId | 'all' | 'any_trait'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Row selection checkboxes for quick separation/together grouping
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [groupReason, setGroupReason] = useState('');
 
   // Quick Add Form State
   const [newPrevClass, setNewPrevClass] = useState<number>(1);
@@ -82,6 +100,29 @@ export function RosterInputView({
   const [confirmClear, setConfirmClear] = useState(false);
 
   const traitMap = useMemo(() => buildTraitMap(traitDefs), [traitDefs]);
+  const studentMap = useMemo(() => new Map(students.map((s) => [s.id, s])), [students]);
+
+  // Map student ID -> constraint summary labels
+  const studentConstraintSummary = useMemo(() => {
+    const map = new Map<string, { separateCount: number; togetherCount: number; names: string[] }>();
+    for (const c of constraints) {
+      const ids = getConstraintStudentIds(c);
+      for (const id of ids) {
+        const entry = map.get(id) || { separateCount: 0, togetherCount: 0, names: [] };
+        if (c.type === 'separate') entry.separateCount++;
+        else entry.togetherCount++;
+        const others = ids
+          .filter((o) => o !== id)
+          .map((o) => studentMap.get(o)?.name)
+          .filter((n): n is string => Boolean(n));
+        for (const n of others) {
+          entry.names.push(`${c.type === 'separate' ? '금지' : '동반'}:${n}`);
+        }
+        map.set(id, entry);
+      }
+    }
+    return map;
+  }, [constraints, studentMap]);
 
   const classOptions = useMemo(
     () => Array.from({ length: sourceClassCount }, (_, i) => i + 1),
@@ -122,6 +163,36 @@ export function RosterInputView({
         return a.name.localeCompare(b.name, 'ko');
       });
   }, [students, selectedClassFilter, genderFilter, traitFilter, searchQuery]);
+
+  const toggleRowCheck = (id: string) => {
+    setCheckedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleGroupChecked = (type: 'separate' | 'together') => {
+    const validIds = Array.from(new Set(checkedIds)).filter((id) => studentMap.has(id));
+    if (validIds.length < 2) return;
+    onAddConstraint({
+      type,
+      studentAId: validIds[0],
+      studentBId: validIds[1],
+      studentIds: validIds,
+      reason: groupReason.trim(),
+    });
+    const names = validIds
+      .map((id) => studentMap.get(id)?.name)
+      .filter(Boolean)
+      .join(', ');
+    setUploadError(null);
+    setUploadBanner(
+      `${names} (${validIds.length}명)을 '${
+        type === 'separate' ? '같은 반 금지(절대 분리)' : '같은 반 배정(필수 동반)'
+      }'으로 묶었습니다.`
+    );
+    setCheckedIds([]);
+    setGroupReason('');
+  };
 
   const handleToggleNewTrait = (trait: TraitId) => {
     setNewTraits((prev) =>
@@ -264,7 +335,24 @@ export function RosterInputView({
     setPendingExcelData(null);
   };
 
+  const handleDownloadTemplate = async () => {
+    setUploadError(null);
+    try {
+      await downloadExcelTemplate(traitDefs, sourceClassCount);
+      setUploadBanner(
+        `현재 등록된 ${traitDefs.length}개 특성(${traitDefs
+          .map((t) => t.label)
+          .join(', ')})이 모두 반영된 클릭형 엑셀 양식을 다운로드했습니다.`
+      );
+    } catch {
+      setUploadError('엑셀 양식을 생성하는 중 오류가 발생했습니다.');
+    }
+  };
+
   const formAvailableTraits = getTraitsForGender(traitDefs, newGender);
+  const checkedStudentsList = checkedIds
+    .map((id) => studentMap.get(id))
+    .filter((s): s is Student => Boolean(s));
 
   return (
     <div className="space-y-6">
@@ -298,7 +386,9 @@ export function RosterInputView({
 
           <button
             type="button"
-            onClick={() => downloadExcelTemplate(traitDefs, sourceClassCount)}
+            onClick={() => {
+              void handleDownloadTemplate();
+            }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-4 h-4 text-slate-500" />
@@ -344,6 +434,7 @@ export function RosterInputView({
                 type="button"
                 onClick={() => {
                   onClearAll();
+                  setCheckedIds([]);
                   setConfirmClear(false);
                   setUploadBanner(null);
                 }}
@@ -363,7 +454,7 @@ export function RosterInputView({
         </div>
       </div>
 
-      {/* Upload Feedback Banners */}
+      {/* Upload / Action Feedback Banners */}
       {uploadBanner && (
         <div className="flex items-center justify-between gap-3 px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-900">
           <div className="flex items-center gap-2">
@@ -597,10 +688,62 @@ export function RosterInputView({
           </div>
 
           <div className="text-xs text-slate-500 tabular-nums">
-            표시 중: {filteredStudents.length}명
+            표시 중: {filteredStudents.length}명 · 체크박스로 같은 반 금지/배정 학생을 묶을 수 있습니다
           </div>
         </div>
       </div>
+
+      {/* Contextual Action Bar when students are checked */}
+      {checkedStudentsList.length > 0 && (
+        <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-slate-900 text-white rounded-xl shadow-lg">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="text-xs font-bold text-blue-300 tabular-nums whitespace-nowrap">
+              {checkedStudentsList.length}명 선택됨:
+            </span>
+            <span className="text-xs text-slate-200 truncate max-w-md">
+              {checkedStudentsList.map((s) => `${s.name}(${s.prevClass}반)`).join(', ')}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={groupReason}
+              onChange={(e) => setGroupReason(e.target.value)}
+              placeholder="묶기 사유 입력 (선택)"
+              className="h-8 px-2.5 text-xs bg-slate-800 border border-slate-700 text-white placeholder:text-slate-400 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-400 w-44"
+            />
+            <button
+              type="button"
+              disabled={checkedStudentsList.length < 2}
+              onClick={() => handleGroupChecked('separate')}
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:bg-slate-700 disabled:text-slate-400 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              <Unlink className="w-3.5 h-3.5" />
+              <span>같은 반 금지로 묶기</span>
+            </button>
+            <button
+              type="button"
+              disabled={checkedStudentsList.length < 2}
+              onClick={() => handleGroupChecked('together')}
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-400 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>같은 반 배정으로 묶기</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCheckedIds([]);
+                setGroupReason('');
+              }}
+              className="h-8 px-2.5 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+            >
+              선택 해제
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* High-Density Student Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -614,7 +757,7 @@ export function RosterInputView({
               </p>
               <p className="text-sm text-slate-500 max-w-lg mx-auto">
                 {students.length === 0
-                  ? '엑셀 파일(.xlsx/.xls/.csv)을 업로드하면 기존 반·출석번호·성별·이름·특성이 자동으로 입력됩니다. 또는 위 입력창에서 한 명씩 바로 추가할 수도 있습니다.'
+                  ? '엑셀 양식에서는 특성 칸을 클릭해 드롭다운(O)으로 간단히 체크할 수 있습니다. 작성한 엑셀 파일을 업로드하면 반·출석번호·성별·이름·특성이 자동 입력됩니다.'
                   : '검색어나 상단 반/성별 필터를 변경해 보세요.'}
               </p>
             </div>
@@ -630,7 +773,9 @@ export function RosterInputView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => downloadExcelTemplate(traitDefs, sourceClassCount)}
+                  onClick={() => {
+                    void handleDownloadTemplate();
+                  }}
                   className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
                 >
                   <Download className="w-4 h-4 text-slate-500" />
@@ -644,23 +789,45 @@ export function RosterInputView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                  <th className="py-2.5 pl-3 pr-1 w-10 text-center" title="같은 반 금지·배정 묶기 선택">
+                    묶기
+                  </th>
                   <th className="py-2.5 px-3 w-20">기존 반</th>
                   <th className="py-2.5 px-3 w-20">출석번호</th>
                   <th className="py-2.5 px-3 w-20">성별</th>
-                  <th className="py-2.5 px-3 w-32">이름</th>
+                  <th className="py-2.5 px-3 w-28">이름</th>
                   <th className="py-2.5 px-3">분반 고려 특성 (클릭하여 선택)</th>
-                  <th className="py-2.5 px-3 w-48">메모 / 특이사항</th>
-                  <th className="py-2.5 px-3 w-14 text-right">삭제</th>
+                  <th className="py-2.5 px-3 w-44">메모 / 분리·동반</th>
+                  <th className="py-2.5 px-3 w-12 text-right">삭제</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredStudents.map((student) => {
                   const availableTraits = getTraitsForGender(traitDefs, student.gender);
+                  const isChecked = checkedIds.includes(student.id);
+                  const ruleInfo = studentConstraintSummary.get(student.id);
+
                   return (
                     <tr
                       key={student.id}
-                      className="hover:bg-slate-50/70 transition-colors"
+                      className={`transition-colors ${
+                        isChecked ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'
+                      }`}
                     >
+                      <td className="py-2 pl-3 pr-1 text-center">
+                        <button
+                          type="button"
+                          onClick={() => toggleRowCheck(student.id)}
+                          aria-label={`${student.name} 선택`}
+                          className={`w-4 h-4 rounded border inline-flex items-center justify-center align-middle cursor-pointer ${
+                            isChecked
+                              ? 'bg-blue-700 border-blue-700 text-white'
+                              : 'bg-white border-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+                        </button>
+                      </td>
                       <td className="py-2 px-3">
                         <select
                           value={student.prevClass}
@@ -752,15 +919,22 @@ export function RosterInputView({
                         </div>
                       </td>
                       <td className="py-2 px-3">
-                        <input
-                          type="text"
-                          value={student.note}
-                          onChange={(e) =>
-                            onUpdateStudent(student.id, { note: e.target.value })
-                          }
-                          placeholder="메모 입력..."
-                          className="w-full h-7 px-2 text-xs text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 rounded focus:outline-none placeholder:text-slate-300"
-                        />
+                        <div className="space-y-1">
+                          <input
+                            type="text"
+                            value={student.note}
+                            onChange={(e) =>
+                              onUpdateStudent(student.id, { note: e.target.value })
+                            }
+                            placeholder="메모 입력..."
+                            className="w-full h-7 px-2 text-xs text-slate-700 bg-transparent border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 rounded focus:outline-none placeholder:text-slate-300"
+                          />
+                          {ruleInfo && (
+                            <div className="px-2 text-[11px] font-medium text-slate-500 truncate max-w-[170px]">
+                              {ruleInfo.names.join(' · ')}
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2 px-3 text-right">
                         <button

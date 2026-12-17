@@ -18,6 +18,7 @@ import {
   AllocationEvaluation,
   AllocationSettings,
   Gender,
+  getConstraintStudentIds,
   PairConstraint,
   Student,
   TraitDefinition,
@@ -124,21 +125,20 @@ export function AssignmentBoardView({
     );
 
     for (const c of constraints) {
-      const otherId =
-        c.studentAId === student.id
-          ? c.studentBId
-          : c.studentBId === student.id
-          ? c.studentAId
-          : null;
-      if (!otherId) continue;
-      const other = students.find((x) => x.id === otherId);
-      if (!other) continue;
+      const ids = getConstraintStudentIds(c);
+      if (!ids.includes(student.id)) continue;
+      const others = ids
+        .filter((id) => id !== student.id)
+        .map((id) => students.find((x) => x.id === id))
+        .filter((x): x is Student => Boolean(x));
 
-      if (c.type === 'separate' && other.assignedClass === targetClass) {
-        warnings.push(`분리 대상(${other.name})과 같은 반`);
-      }
-      if (c.type === 'together' && other.assignedClass && other.assignedClass !== targetClass) {
-        warnings.push(`동반 희망(${other.name}, ${other.assignedClass}반)과 분리`);
+      for (const other of others) {
+        if (c.type === 'separate' && other.assignedClass === targetClass) {
+          warnings.push(`분리 대상(${other.name})과 같은 반`);
+        }
+        if (c.type === 'together' && other.assignedClass && other.assignedClass !== targetClass) {
+          warnings.push(`동반 희망(${other.name}, ${other.assignedClass}반)과 분리`);
+        }
       }
     }
 
@@ -848,6 +848,53 @@ export function AssignmentBoardView({
                   )}
                 </div>
               </div>
+
+              {(() => {
+                const linkedRules = constraints.filter((c) =>
+                  getConstraintStudentIds(c).includes(selectedStudent.id)
+                );
+                if (linkedRules.length === 0) return null;
+                return (
+                  <div className="space-y-2 pt-4 border-t border-slate-200">
+                    <h4 className="text-sm font-bold text-slate-900">연결된 분리·동반 묶음</h4>
+                    <div className="space-y-1.5">
+                      {linkedRules.map((c) => {
+                        const others = getConstraintStudentIds(c)
+                          .filter((id) => id !== selectedStudent.id)
+                          .map((id) => students.find((s) => s.id === id))
+                          .filter((s): s is Student => Boolean(s));
+                        return (
+                          <div
+                            key={c.id}
+                            className={`px-3 py-2 rounded-lg border text-xs ${
+                              c.type === 'separate'
+                                ? 'bg-rose-50/70 border-rose-200 text-rose-900'
+                                : 'bg-blue-50/70 border-blue-200 text-blue-900'
+                            }`}
+                          >
+                            <span className="font-bold">
+                              {c.type === 'separate' ? '같은 반 금지: ' : '같은 반 배정: '}
+                            </span>
+                            <span>
+                              {others
+                                .map(
+                                  (o) =>
+                                    `${o.name}(${
+                                      o.assignedClass ? `새 ${o.assignedClass}반` : `${o.prevClass}반`
+                                    })`
+                                )
+                                .join(', ')}
+                            </span>
+                            {c.reason && (
+                              <div className="mt-0.5 text-[11px] opacity-80">{c.reason}</div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="space-y-2.5 pt-4 border-t border-slate-200">
                 <h4 className="text-sm font-bold text-slate-900">학생 정보·특성 및 메모 수정</h4>

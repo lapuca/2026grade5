@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import { Gender, Student, TraitDefinition } from '../types';
 import { buildTraitMap } from '../constants/traits';
 import { matchTraitsFromText, parseBulkStudents } from './allocator';
@@ -8,6 +9,76 @@ export interface ParsedExcelResult {
   sheetNames: string[];
   hasExplicitClassColumn: boolean;
   hasExplicitGenderColumn: boolean;
+}
+
+function colToLetter(col: number): string {
+  let temp = col;
+  let letter = '';
+  while (temp > 0) {
+    const rem = (temp - 1) % 26;
+    letter = String.fromCharCode(65 + rem) + letter;
+    temp = Math.floor((temp - 1) / 26);
+  }
+  return letter;
+}
+
+function normalizeHeaderKey(text: string): string {
+  return text
+    .replace(/\[(남|여|공통)\]/g, '')
+    .replace(/\((남|여|공통|선택)\)/g, '')
+    .replace(/[\r\n\s]+/g, '')
+    .toLowerCase();
+}
+
+function matchHeaderToTrait(
+  headerText: string,
+  traitDefs: TraitDefinition[]
+): TraitDefinition | null {
+  const cleaned = normalizeHeaderKey(headerText);
+  if (!cleaned) return null;
+
+  for (const t of traitDefs) {
+    if (
+      cleaned === normalizeHeaderKey(t.label) ||
+      cleaned === normalizeHeaderKey(t.shortLabel) ||
+      cleaned === normalizeHeaderKey(t.id)
+    ) {
+      return t;
+    }
+  }
+
+  const sortedByLen = [...traitDefs].sort(
+    (a, b) => normalizeHeaderKey(b.label).length - normalizeHeaderKey(a.label).length
+  );
+  for (const t of sortedByLen) {
+    const labelKey = normalizeHeaderKey(t.label);
+    const shortKey = normalizeHeaderKey(t.shortLabel);
+    if (
+      (labelKey.length >= 2 && cleaned.includes(labelKey)) ||
+      (shortKey.length >= 2 && cleaned.includes(shortKey))
+    ) {
+      return t;
+    }
+  }
+
+  return null;
+}
+
+function isAffirmativeCell(raw: unknown, trait: TraitDefinition): boolean {
+  if (raw === true || raw === 1) return true;
+  const str = String(raw ?? '').trim();
+  if (!str) return false;
+  if (/^(-|--|x|n|no|false|0|없음|해당없음|해제|미해당|아니오)$/i.test(str)) {
+    return false;
+  }
+  if (/^(o|○|●|◎|v|✓|✔|☑|✅|1|y|yes|true|예|해당|체크|있음|선택)$/i.test(str)) {
+    return true;
+  }
+  const cleaned = normalizeHeaderKey(str);
+  return (
+    cleaned === normalizeHeaderKey(trait.label) ||
+    cleaned === normalizeHeaderKey(trait.shortLabel)
+  );
 }
 
 function parseGenderCell(raw: string): Gender | null {
@@ -126,6 +197,7 @@ export async function parseExcelOrCsvFile(
     let colGender = -1;
     let colTraits = -1;
     let colNote = -1;
+    const traitColumnMap = new Map<number, TraitDefinition>();
 
     for (let r = 0; r < Math.min(5, rows.length); r++) {
       const row = rows[r].map((cell) => String(cell ?? '').trim());
@@ -150,6 +222,23 @@ export async function parseExcelOrCsvFile(
         colNote = row.findIndex((c) =>
           /^(비고|메모|특이사항|참고|note)$/i.test(c.replace(/\s+/g, ''))
         );
+
+        row.forEach((cellText, idx) => {
+          if (
+            idx === colName ||
+            idx === colClass ||
+            idx === colNumber ||
+            idx === colGender ||
+            idx === colTraits ||
+            idx === colNote
+          ) {
+            return;
+          }
+          const matched = matchHeaderToTrait(cellText, traitDefs);
+          if (matched) {
+            traitColumnMap.set(idx, matched);
+          }
+        });
         break;
       }
     }
@@ -180,6 +269,19 @@ export async function parseExcelOrCsvFile(
           if (parsedG !== null) gender = parsedG;
         }
 
+        const matchedIds: string[] = [];
+
+        // 1) Check dedicated clickable trait columns
+        traitColumnMap.forEach((traitDef, colIdx) => {
+          if (
+            (traitDef.applicableTo === 'both' || traitDef.applicableTo === gender) &&
+            isAffirmativeCell(row[colIdx], traitDef)
+          ) {
+            matchedIds.push(traitDef.id);
+          }
+        });
+
+        // 2) Check legacy single "특성" text column + unmapped extra columns
         const traitsText = colTraits !== -1 ? String(row[colTraits] ?? '').trim() : '';
         const noteText = colNote !== -1 ? String(row[colNote] ?? '').trim() : '';
 
@@ -191,18 +293,21 @@ export async function parseExcelOrCsvFile(
             idx !== colNumber &&
             idx !== colGender &&
             idx !== colTraits &&
-            idx !== colNote
+            idx !== colNote &&
+            !traitColumnMap.has(idx)
           ) {
             const val = String(cell ?? '').trim();
             if (val) extraTexts.push(val);
           }
         });
 
-        const traits = matchTraitsFromText(
+        const textTraits = matchTraitsFromText(
           [traitsText, ...extraTexts].join(' '),
           gender,
           traitDefs
         );
+
+        const traits = Array.from(new Set([...matchedIds, ...textTraits]));
 
         collected.push({
           name: rawName,
@@ -305,45 +410,235 @@ export async function parseExcelOrCsvFile(
   };
 }
 
-export function downloadExcelTemplate(
+export async function downloadExcelTemplate(
   traitDefs: TraitDefinition[],
   sourceClassCount: number
-) {
-  const wb = XLSX.utils.book_new();
+): Promise<void> {
+  const MAX_TEMPLATE_ROWS = 300;
+  const ExcelNS = ExcelJS as unknown as {
+    Workbook?: typeof ExcelJS.Workbook;
+    default?: { Workbook?: typeof ExcelJS.Workbook };
+  };
+  const WorkbookCtor = ExcelNS.Workbook ?? ExcelNS.default?.Workbook;
+  if (!WorkbookCtor) {
+    throw new Error('ExcelJS Workbook constructor unavailable');
+  }
 
-  const wsData = [['기존반', '출석번호', '성별', '이름', '특성', '비고']];
-  const ws1 = XLSX.utils.aoa_to_sheet(wsData);
-  ws1['!cols'] = [
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 8 },
-    { wch: 14 },
-    { wch: 32 },
-    { wch: 24 },
-  ];
-  XLSX.utils.book_append_sheet(wb, ws1, '학생명단');
+  const wb = new WorkbookCtor();
+  wb.creator = '학급 분반 플래너';
+
+  const ws = wb.addWorksheet('학생명단', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+
+  const baseStartHeaders = ['기존반', '출석번호', '성별', '이름'];
+  const traitHeaders = traitDefs.map((t) =>
+    t.applicableTo === 'M'
+      ? `${t.label}\n[남]`
+      : t.applicableTo === 'F'
+      ? `${t.label}\n[여]`
+      : t.label
+  );
+  const allHeaders = [...baseStartHeaders, ...traitHeaders, '비고'];
+
+  const headerRow = ws.addRow(allHeaders);
+  headerRow.height = 36;
+
+  // Column widths (dynamically fit custom trait names)
+  ws.getColumn(1).width = 10;
+  ws.getColumn(2).width = 10;
+  ws.getColumn(3).width = 9;
+  ws.getColumn(4).width = 14;
+  traitDefs.forEach((t, idx) => {
+    ws.getColumn(5 + idx).width = Math.max(14, Math.min(24, Math.ceil(t.label.length * 1.9) + 4));
+  });
+  ws.getColumn(5 + traitDefs.length).width = 24;
+
+  // Style header cells
+  const noteColIndex = 5 + traitDefs.length;
+  headerRow.eachCell((cell, colNumber) => {
+    let bgArgb = 'FF1E293B'; // slate-800
+    if (colNumber >= 5 && colNumber < noteColIndex) {
+      const t = traitDefs[colNumber - 5];
+      if (t.applicableTo === 'M') bgArgb = 'FF0369A1'; // sky-700
+      else if (t.applicableTo === 'F') bgArgb = 'FFBE123C'; // rose-700
+      else bgArgb = 'FF0F766E'; // teal-700
+    }
+
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: bgArgb },
+    };
+    cell.font = {
+      bold: true,
+      size: 10,
+      color: { argb: 'FFFFFFFF' },
+    };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+      wrapText: true,
+    };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
+      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    };
+  });
+
+  const classOptionsList = Array.from({ length: sourceClassCount }, (_, i) => `${i + 1}반`).join(',');
+  const thinBorder: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+  };
+
+  for (let r = 2; r <= MAX_TEMPLATE_ROWS; r++) {
+    const row = ws.getRow(r);
+    row.height = 22;
+
+    const cClass = row.getCell(1);
+    cClass.alignment = { vertical: 'middle', horizontal: 'center' };
+    cClass.border = thinBorder;
+
+    const cNum = row.getCell(2);
+    cNum.alignment = { vertical: 'middle', horizontal: 'center' };
+    cNum.border = thinBorder;
+
+    const cGender = row.getCell(3);
+    cGender.alignment = { vertical: 'middle', horizontal: 'center' };
+    cGender.border = thinBorder;
+
+    const cName = row.getCell(4);
+    cName.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    cName.border = thinBorder;
+
+    for (let tIdx = 0; tIdx < traitDefs.length; tIdx++) {
+      const cTrait = row.getCell(5 + tIdx);
+      cTrait.alignment = { vertical: 'middle', horizontal: 'center' };
+      cTrait.font = { bold: true, color: { argb: 'FF166534' } };
+      cTrait.border = thinBorder;
+    }
+
+    const cNote = row.getCell(noteColIndex);
+    cNote.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    cNote.border = thinBorder;
+  }
+
+  // Range-based Data Validations (clean XML, zero duplicate sqref)
+  const dvManager = (
+    ws as unknown as {
+      dataValidations: { add: (ref: string, rule: ExcelJS.DataValidation) => void };
+    }
+  ).dataValidations;
+
+  dvManager.add(`A2:A${MAX_TEMPLATE_ROWS}`, {
+    type: 'list',
+    allowBlank: true,
+    formulae: [`"${classOptionsList}"`],
+    showErrorMessage: false,
+  });
+
+  dvManager.add(`C2:C${MAX_TEMPLATE_ROWS}`, {
+    type: 'list',
+    allowBlank: true,
+    formulae: ['"남,여"'],
+    showErrorMessage: false,
+  });
+
+  // Highlight selected "O" cells cleanly like checkboxes + attach click dropdown
+  if (traitDefs.length > 0) {
+    const firstTraitCol = colToLetter(5);
+    const lastTraitCol = colToLetter(4 + traitDefs.length);
+    const traitRange = `${firstTraitCol}2:${lastTraitCol}${MAX_TEMPLATE_ROWS}`;
+
+    dvManager.add(traitRange, {
+      type: 'list',
+      allowBlank: true,
+      formulae: ['"O"'],
+      showErrorMessage: false,
+    });
+
+    ws.addConditionalFormatting({
+      ref: traitRange,
+      rules: [
+        {
+          type: 'cellIs',
+          operator: 'equal',
+          priority: 1,
+          formulae: ['"O"'],
+          style: {
+            fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFDCFCE7' } },
+            font: { bold: true, color: { argb: 'FF166534' } },
+          },
+        },
+      ],
+    });
+  }
+
+  // Guide Sheet
+  const wsGuide = wb.addWorksheet('입력안내');
+  wsGuide.getColumn(1).width = 28;
+  wsGuide.getColumn(2).width = 30;
+  wsGuide.getColumn(3).width = 58;
 
   const guideRows = [
-    ['항목', '입력 방법', '설명'],
-    ['기존반', `1 ~ ${sourceClassCount} 또는 1반 ~ ${sourceClassCount}반`, '현재 소속된 반을 입력합니다. (시트 이름을 1반, 2반으로 나누어 올려도 자동 인식됩니다.)'],
-    ['출석번호', '숫자 (선택)', '기존 반에서의 출석번호를 입력합니다.'],
-    ['성별', '남 또는 여', '남학생은 남, 여학생은 여로 입력합니다.'],
-    ['이름', '학생 성명', '학생 이름을 입력합니다.'],
-    ['특성', '쉼표(,)로 구분하여 여러 개 입력 가능', '아래 등록된 특성명을 입력하면 업로드 시 자동으로 체크됩니다.'],
+    ['항목', '클릭 입력 방법', '설명'],
+    [
+      '기존반',
+      `셀 클릭 → 드롭다운(${sourceClassCount}개반) 선택`,
+      '현재 소속된 반을 클릭해 선택합니다. (시트를 1반, 2반으로 나누어 올려도 인식됩니다.)',
+    ],
+    ['출석번호', '숫자 입력 (선택)', '기존 반에서의 출석번호를 입력합니다.'],
+    ['성별', '셀 클릭 → 드롭다운(남/여) 선택', '남 또는 여를 클릭해 선택합니다.'],
+    ['이름', '학생 성명 입력', '학생 이름을 입력합니다.'],
+    [
+      '각 특성 열 (체크 방식)',
+      '해당 특성 셀 클릭 → ▼ 클릭 → O 선택',
+      '글자를 타이핑할 필요 없이 해당하는 특성 칸을 클릭해 O만 고르면 됩니다. (V, 1, ✓ 입력도 인식됩니다.)',
+    ],
     ['비고', '자유 입력', '교사 참고 메모를 입력합니다.'],
     ['', '', ''],
-    ['현재 등록된 분반 고려 특성 목록', '단축명', '적용 성별'],
+    ['현재 등록된 분반 고려 특성 목록', '적용 성별', '설명'],
     ...traitDefs.map((t) => [
       t.label,
-      t.shortLabel,
       t.applicableTo === 'M' ? '남학생' : t.applicableTo === 'F' ? '여학생' : '공통(남·여)',
+      t.description || '-',
     ]),
   ];
-  const ws2 = XLSX.utils.aoa_to_sheet(guideRows);
-  ws2['!cols'] = [{ wch: 28 }, { wch: 30 }, { wch: 52 }];
-  XLSX.utils.book_append_sheet(wb, ws2, '입력안내');
 
-  XLSX.writeFile(wb, '학급_분반_명단_입력양식.xlsx');
+  guideRows.forEach((rowVals, idx) => {
+    const r = wsGuide.addRow(rowVals);
+    r.height = 22;
+    if (idx === 0 || idx === 8) {
+      r.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+        cell.alignment = { vertical: 'middle', horizontal: 'left' };
+      });
+    } else {
+      r.eachCell((cell) => {
+        cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        cell.border = thinBorder;
+      });
+    }
+  });
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '학급_분반_명단_입력양식.xlsx';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 function buildSortedClassRows(

@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AllocationSettings,
   AppTab,
+  getConstraintStudentIds,
   PairConstraint,
   Student,
   TraitDefinition,
 } from './types';
 import { DEFAULT_SETTINGS, DEFAULT_TRAITS } from './constants/traits';
 import { evaluateAllocation, runClassAllocation } from './utils/allocator';
+import { downloadExcelTemplate } from './utils/excelHelper';
 import { TopNav } from './components/TopNav';
 import { RosterInputView } from './components/RosterInputView';
 import { ConstraintsView } from './components/ConstraintsView';
@@ -240,7 +242,18 @@ export default function App() {
     (id: string) => {
       commitStudentChange((prev) => prev.filter((s) => s.id !== id));
       setConstraints((prev) =>
-        prev.filter((c) => c.studentAId !== id && c.studentBId !== id)
+        prev.flatMap<PairConstraint>((c) => {
+          const remaining = getConstraintStudentIds(c).filter((sid) => sid !== id);
+          if (remaining.length < 2) return [];
+          return [
+            {
+              ...c,
+              studentAId: remaining[0],
+              studentBId: remaining[1],
+              studentIds: remaining,
+            },
+          ];
+        })
       );
     },
     [commitStudentChange]
@@ -366,6 +379,7 @@ export default function App() {
             {activeTab === 'roster' && (
               <RosterInputView
                 students={students}
+                constraints={constraints}
                 traitDefs={traitDefs}
                 sourceClassCount={settings.sourceClassCount}
                 onAddStudent={handleAddStudent}
@@ -374,6 +388,7 @@ export default function App() {
                 onDeleteStudent={handleDeleteStudent}
                 onClearAll={handleClearAll}
                 onOpenTraitManager={() => setShowTraitManager(true)}
+                onAddConstraint={handleAddConstraint}
               />
             )}
 
@@ -428,6 +443,7 @@ export default function App() {
           onUpdateTrait={handleUpdateTrait}
           onDeleteTrait={handleDeleteTrait}
           onResetDefaultTraits={handleResetDefaultTraits}
+          onDownloadTemplate={() => downloadExcelTemplate(traitDefs, settings.sourceClassCount)}
           onClose={() => setShowTraitManager(false)}
         />
       )}

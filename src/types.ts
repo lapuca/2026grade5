@@ -44,7 +44,15 @@ export interface PairConstraint {
   type: ConstraintType;
   studentAId: string;
   studentBId: string;
+  studentIds?: string[]; // 2명 이상 묶음 지원
   reason: string;
+}
+
+export function getConstraintStudentIds(c: PairConstraint): string[] {
+  if (Array.isArray(c.studentIds) && c.studentIds.length >= 2) {
+    return Array.from(new Set(c.studentIds));
+  }
+  return Array.from(new Set([c.studentAId, c.studentBId].filter(Boolean)));
 }
 
 export interface AllocationSettings {

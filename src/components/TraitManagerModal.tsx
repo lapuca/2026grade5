@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Download, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   TraitColorKey,
   TraitDefinition,
@@ -13,6 +13,7 @@ interface TraitManagerModalProps {
   onUpdateTrait: (id: string, patch: Partial<TraitDefinition>) => void;
   onDeleteTrait: (id: string) => void;
   onResetDefaultTraits: () => void;
+  onDownloadTemplate?: () => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -34,9 +35,11 @@ export function TraitManagerModal({
   onUpdateTrait,
   onDeleteTrait,
   onResetDefaultTraits,
+  onDownloadTemplate,
   onClose,
 }: TraitManagerModalProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [templateDownloaded, setTemplateDownloaded] = useState(false);
 
   // Add new trait form state
   const [label, setLabel] = useState('');
@@ -401,14 +404,39 @@ export function TraitManagerModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
-          >
-            완료
-          </button>
+        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs text-slate-600">
+            {templateDownloaded ? (
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>현재 {traits.length}개 특성이 모두 반영된 엑셀 양식을 받았습니다.</span>
+              </span>
+            ) : (
+              <span>특성을 추가·수정한 뒤 아래 버튼으로 새 엑셀 양식을 바로 받을 수 있습니다.</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {onDownloadTemplate && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await onDownloadTemplate();
+                  setTemplateDownloaded(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>현재 특성으로 엑셀 양식 받기</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+            >
+              완료
+            </button>
+          </div>
         </div>
       </div>
     </div>

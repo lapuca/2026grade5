@@ -1,16 +1,21 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Link2,
   Plus,
+  Search,
   SlidersHorizontal,
   Trash2,
   Unlink,
+  X,
 } from 'lucide-react';
 import {
   AllocationSettings,
   ConstraintType,
+  Gender,
+  getConstraintStudentIds,
   PairConstraint,
   Student,
   TraitDefinition,
@@ -39,10 +44,10 @@ export function ConstraintsView({
   onOpenTraitManager,
 }: ConstraintsViewProps) {
   const [ruleType, setRuleType] = useState<ConstraintType>('separate');
-  const [searchA, setSearchA] = useState('');
-  const [searchB, setSearchB] = useState('');
-  const [studentAId, setStudentAId] = useState('');
-  const [studentBId, setStudentBId] = useState('');
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerClassFilter, setPickerClassFilter] = useState<number | 'all'>('all');
+  const [pickerGenderFilter, setPickerGenderFilter] = useState<Gender | 'all'>('all');
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [reason, setReason] = useState('');
 
   const studentMap = useMemo(() => new Map(students.map((s) => [s.id, s])), [students]);
@@ -51,28 +56,40 @@ export function ConstraintsView({
     () =>
       [...students].sort((a, b) => {
         if (a.prevClass !== b.prevClass) return a.prevClass - b.prevClass;
+        const numA = a.prevNumber ?? 9999;
+        const numB = b.prevNumber ?? 9999;
+        if (numA !== numB) return numA - numB;
         return a.name.localeCompare(b.name, 'ko');
       }),
     [students]
   );
 
-  const filteredStudentsA = useMemo(() => {
-    const q = searchA.trim().toLowerCase();
-    return sortedStudents.filter(
-      (s) =>
-        s.id !== studentBId &&
-        (!q || s.name.toLowerCase().includes(q) || `${s.prevClass}반`.includes(q))
-    );
-  }, [sortedStudents, searchA, studentBId]);
+  const filteredPickerStudents = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    return sortedStudents.filter((s) => {
+      if (pickerClassFilter !== 'all' && s.prevClass !== pickerClassFilter) return false;
+      if (pickerGenderFilter !== 'all' && s.gender !== pickerGenderFilter) return false;
+      if (
+        q &&
+        !s.name.toLowerCase().includes(q) &&
+        !`${s.prevClass}반`.includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [sortedStudents, pickerSearch, pickerClassFilter, pickerGenderFilter]);
 
-  const filteredStudentsB = useMemo(() => {
-    const q = searchB.trim().toLowerCase();
-    return sortedStudents.filter(
-      (s) =>
-        s.id !== studentAId &&
-        (!q || s.name.toLowerCase().includes(q) || `${s.prevClass}반`.includes(q))
+  const checkedStudents = useMemo(
+    () => checkedIds.map((id) => studentMap.get(id)).filter((s): s is Student => Boolean(s)),
+    [checkedIds, studentMap]
+  );
+
+  const toggleCheckedStudent = (id: string) => {
+    setCheckedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
-  }, [sortedStudents, searchB, studentAId]);
+  };
 
   const sameNameGroups = useMemo(() => {
     const map = new Map<string, Student[]>();
@@ -90,25 +107,25 @@ export function ConstraintsView({
 
   const handleSubmitConstraint = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentAId || !studentBId || studentAId === studentBId) return;
+    const uniqueIds = Array.from(new Set(checkedIds)).filter((id) => studentMap.has(id));
+    if (uniqueIds.length < 2) return;
 
-    const alreadyExists = constraints.some(
-      (c) =>
-        (c.studentAId === studentAId && c.studentBId === studentBId) ||
-        (c.studentAId === studentBId && c.studentBId === studentAId)
-    );
+    const sortedKey = [...uniqueIds].sort().join('|');
+    const alreadyExists = constraints.some((c) => {
+      if (c.type !== ruleType) return false;
+      const existingKey = [...getConstraintStudentIds(c)].sort().join('|');
+      return existingKey === sortedKey;
+    });
     if (alreadyExists) return;
 
     onAddConstraint({
       type: ruleType,
-      studentAId,
-      studentBId,
+      studentAId: uniqueIds[0],
+      studentBId: uniqueIds[1],
+      studentIds: uniqueIds,
       reason: reason.trim(),
     });
-    setStudentAId('');
-    setStudentBId('');
-    setSearchA('');
-    setSearchB('');
+    setCheckedIds([]);
     setReason('');
   };
 
@@ -125,7 +142,7 @@ export function ConstraintsView({
             학급 편성 원칙 및 분리·동반 규칙 설정
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            학급 수 변경({settings.sourceClassCount}개반 → {settings.targetClassCount}개반), 분리·동반 배정 대상, 분반 고려 특성 항목을 설정합니다.
+            학급 수 변경({settings.sourceClassCount}개반 → {settings.targetClassCount}개반), 같은 반 금지·같은 반 배정 묶음, 분반 고려 특성 항목을 설정합니다.
           </p>
         </div>
 
@@ -184,7 +201,6 @@ export function ConstraintsView({
             </div>
           </div>
 
-          {/* Active Trait List Overview */}
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-800">
@@ -319,20 +335,23 @@ export function ConstraintsView({
           </div>
         </section>
 
-        {/* Right: Separation & Together Pair Constraints */}
+        {/* Right: Multi-Select Checklist Grouping for Separation & Together */}
         <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
           <div>
-            <h2 className="text-base font-bold text-slate-900">분리 배정 · 동반 배정 지정</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              같은 반 금지 · 같은 반 배정 학생 묶기 (체크 선택)
+            </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              교우 갈등, 쌍둥이 분리, 수업 방해 등으로 반드시 떨어뜨려야 하는 학생 쌍 또는 함께 배정할 학생 쌍을 지정합니다.
+              아래 명단에서 2명 이상의 학생을 체크한 뒤 &lsquo;같은 반 금지&rsquo; 또는 &lsquo;같은 반 배정&rsquo;으로 묶으세요. (3명 이상도 한 번에 묶을 수 있습니다)
             </p>
           </div>
 
           <form
             onSubmit={handleSubmitConstraint}
-            className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
+            className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4"
           >
-            <div className="flex items-center gap-2">
+            {/* Rule Type Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex p-0.5 bg-white border border-slate-200 rounded-lg">
                 <button
                   type="button"
@@ -344,7 +363,7 @@ export function ConstraintsView({
                   }`}
                 >
                   <Unlink className="w-3.5 h-3.5" />
-                  <span>절대 분리 (다른 반)</span>
+                  <span>같은 반 금지 (절대 분리)</span>
                 </button>
                 <button
                   type="button"
@@ -356,59 +375,162 @@ export function ConstraintsView({
                   }`}
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>동반 희망 (같은 반)</span>
+                  <span>같은 반 배정 (필수 동반)</span>
                 </button>
               </div>
+
+              {checkedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCheckedIds([])}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  체크 초기화 ({checkedIds.length}명)
+                </button>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">첫 번째 학생</label>
-                <input
-                  type="text"
-                  value={searchA}
-                  onChange={(e) => setSearchA(e.target.value)}
-                  placeholder="이름 또는 반 검색"
-                  className="w-full h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
+            {/* Filter & Search inside Student Checklist */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={pickerSearch}
+                    onChange={(e) => setPickerSearch(e.target.value)}
+                    placeholder="학생 이름 또는 반 검색 (예: 1반, 민준)..."
+                    className="w-full h-8 pl-8 pr-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
                 <select
-                  value={studentAId}
-                  onChange={(e) => setStudentAId(e.target.value)}
-                  className="w-full h-9 px-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  value={pickerClassFilter}
+                  onChange={(e) =>
+                    setPickerClassFilter(
+                      e.target.value === 'all' ? 'all' : Number(e.target.value)
+                    )
+                  }
+                  className="h-8 px-2.5 text-xs font-medium bg-white border border-slate-300 rounded-lg tabular-nums"
                 >
-                  <option value="">학생 선택...</option>
-                  {filteredStudentsA.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.prevClass}반 · {s.gender === 'M' ? '남' : '여'})
-                    </option>
-                  ))}
+                  <option value="all">기존 반 전체</option>
+                  {Array.from({ length: settings.sourceClassCount }, (_, i) => i + 1).map(
+                    (c) => (
+                      <option key={c} value={c}>
+                        {c}반
+                      </option>
+                    )
+                  )}
                 </select>
+
+                <div className="flex items-center p-0.5 bg-white border border-slate-300 rounded-lg">
+                  {(['all', 'M', 'F'] as const).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => setPickerGenderFilter(g)}
+                      className={`px-2 py-1 text-xs font-medium rounded cursor-pointer ${
+                        pickerGenderFilter === g
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {g === 'all' ? '전체' : g === 'M' ? '남' : '여'}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">두 번째 학생</label>
-                <input
-                  type="text"
-                  value={searchB}
-                  onChange={(e) => setSearchB(e.target.value)}
-                  placeholder="이름 또는 반 검색"
-                  className="w-full h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-                <select
-                  value={studentBId}
-                  onChange={(e) => setStudentBId(e.target.value)}
-                  className="w-full h-9 px-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  <option value="">학생 선택...</option>
-                  {filteredStudentsB.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.prevClass}반 · {s.gender === 'M' ? '남' : '여'})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Scrollable Checkbox Grid */}
+              {students.length === 0 ? (
+                <div className="py-8 text-center bg-white border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
+                  학생 명단이 비어 있습니다. &lsquo;학생 명단&rsquo; 탭에서 먼저 학생을 입력해 주세요.
+                </div>
+              ) : filteredPickerStudents.length === 0 ? (
+                <div className="py-8 text-center bg-white border border-slate-200 rounded-lg text-xs text-slate-500">
+                  검색 조건에 맞는 학생이 없습니다.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-56 overflow-y-auto p-2 bg-white border border-slate-200 rounded-lg">
+                  {filteredPickerStudents.map((s) => {
+                    const checked = checkedIds.includes(s.id);
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => toggleCheckedStudent(s.id)}
+                        className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                          checked
+                            ? ruleType === 'separate'
+                              ? 'bg-rose-50 border-rose-500 text-rose-950'
+                              : 'bg-blue-50 border-blue-600 text-blue-950'
+                            : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-800'
+                        }`}
+                      >
+                        <span
+                          className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                            checked
+                              ? ruleType === 'separate'
+                                ? 'bg-rose-700 border-rose-700 text-white'
+                                : 'bg-blue-700 border-blue-700 text-white'
+                              : 'bg-white border-slate-300'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold truncate">{s.name}</div>
+                          <div className="text-[10px] text-slate-500 tabular-nums">
+                            {s.prevClass}반{s.prevNumber ? ` ${s.prevNumber}번` : ''} ·{' '}
+                            {s.gender === 'M' ? '남' : '여'}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
+            {/* Checked Students Preview Tray */}
+            <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-800">
+                  체크된 학생 ({checkedStudents.length}명)
+                </span>
+                {checkedStudents.length < 2 && (
+                  <span className="text-slate-400">2명 이상 체크해 주세요</span>
+                )}
+              </div>
+              {checkedStudents.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {checkedStudents.map((s) => (
+                    <span
+                      key={s.id}
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border ${
+                        ruleType === 'separate'
+                          ? 'bg-rose-50 border-rose-200 text-rose-900'
+                          : 'bg-blue-50 border-blue-200 text-blue-900'
+                      }`}
+                    >
+                      <span>
+                        {s.name} ({s.prevClass}반·{s.gender === 'M' ? '남' : '여'})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleCheckedStudent(s.id)}
+                        className="hover:opacity-70 cursor-pointer"
+                        aria-label={`${s.name} 선택 해제`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Reason & Submit */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs text-slate-500 mr-1">자주 쓰는 사유:</span>
@@ -433,76 +555,97 @@ export function ConstraintsView({
                 />
                 <button
                   type="submit"
-                  disabled={!studentAId || !studentBId || studentAId === studentBId}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
+                  disabled={checkedStudents.length < 2}
+                  className={`inline-flex items-center gap-1.5 h-9 px-4 text-sm font-semibold text-white rounded-lg disabled:bg-slate-300 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer ${
+                    ruleType === 'separate'
+                      ? 'bg-rose-700 hover:bg-rose-800'
+                      : 'bg-blue-700 hover:bg-blue-800'
+                  }`}
                 >
                   <Plus className="w-4 h-4" />
-                  <span>규칙 추가</span>
+                  <span>
+                    {checkedStudents.length >= 2
+                      ? `${checkedStudents.length}명 ${
+                          ruleType === 'separate' ? '같은 반 금지로 묶기' : '같은 반 배정으로 묶기'
+                        }`
+                      : ruleType === 'separate'
+                      ? '같은 반 금지로 묶기'
+                      : '같은 반 배정으로 묶기'}
+                  </span>
                 </button>
               </div>
             </div>
           </form>
 
+          {/* Registered Groups List */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-800">
-                등록된 분리·동반 규칙 ({constraints.length}건)
+                등록된 분리·동반 묶음 ({constraints.length}건)
               </h3>
             </div>
 
             {constraints.length === 0 ? (
               <div className="py-10 text-center border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
-                등록된 분리·동반 규칙이 없습니다. 위 양식에서 필요한 학생 쌍을 추가하세요.
+                등록된 분리·동반 묶음이 없습니다. 위 명단에서 학생들을 체크하여 추가하세요.
               </div>
             ) : (
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
                 {constraints.map((c) => {
-                  const sA = studentMap.get(c.studentAId);
-                  const sB = studentMap.get(c.studentBId);
-                  if (!sA || !sB) return null;
+                  const members = getConstraintStudentIds(c)
+                    .map((id) => studentMap.get(id))
+                    .filter((s): s is Student => Boolean(s));
+                  if (members.length < 2) return null;
 
-                  const assignedBoth = Boolean(sA.assignedClass && sB.assignedClass);
-                  const violated =
-                    assignedBoth &&
-                    ((c.type === 'separate' && sA.assignedClass === sB.assignedClass) ||
-                      (c.type === 'together' && sA.assignedClass !== sB.assignedClass));
+                  const assignedList = members.filter((m) => m.assignedClass !== null);
+                  const allAssigned = assignedList.length === members.length;
+                  let violated = false;
+                  if (assignedList.length >= 2) {
+                    const clsSet = new Set(assignedList.map((m) => m.assignedClass!));
+                    if (c.type === 'separate' && clsSet.size < assignedList.length) {
+                      violated = true;
+                    } else if (c.type === 'together' && clsSet.size > 1) {
+                      violated = true;
+                    }
+                  }
 
                   return (
                     <div
                       key={c.id}
                       className="flex items-center justify-between gap-4 px-4 py-3 bg-white hover:bg-slate-50/70"
                     >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-sm">
                           <span
                             className={`text-xs font-bold ${
                               c.type === 'separate' ? 'text-rose-700' : 'text-blue-700'
                             }`}
                           >
-                            {c.type === 'separate' ? '절대 분리' : '동반 희망'}
+                            {c.type === 'separate' ? '같은 반 금지' : '같은 반 배정'} ({members.length}명)
                           </span>
                           <span className="text-slate-300">·</span>
-                          <span className="font-semibold text-slate-900">
-                            {sA.name}{' '}
-                            <span className="text-xs font-normal text-slate-500 tabular-nums">
-                              ({sA.prevClass}반 · {sA.gender === 'M' ? '남' : '여'}
-                              {sA.assignedClass ? ` → 새 ${sA.assignedClass}반` : ''})
-                            </span>
-                          </span>
-                          <span className="text-slate-400">↔</span>
-                          <span className="font-semibold text-slate-900">
-                            {sB.name}{' '}
-                            <span className="text-xs font-normal text-slate-500 tabular-nums">
-                              ({sB.prevClass}반 · {sB.gender === 'M' ? '남' : '여'}
-                              {sB.assignedClass ? ` → 새 ${sB.assignedClass}반` : ''})
-                            </span>
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {members.map((m, idx) => (
+                              <React.Fragment key={m.id}>
+                                <span className="font-semibold text-slate-900">
+                                  {m.name}{' '}
+                                  <span className="text-xs font-normal text-slate-500 tabular-nums">
+                                    ({m.prevClass}반 · {m.gender === 'M' ? '남' : '여'}
+                                    {m.assignedClass ? ` → 새 ${m.assignedClass}반` : ''})
+                                  </span>
+                                </span>
+                                {idx < members.length - 1 && (
+                                  <span className="text-slate-400 text-xs">·</span>
+                                )}
+                              </React.Fragment>
+                            ))}
+                          </div>
                         </div>
                         {c.reason && <p className="text-xs text-slate-500">{c.reason}</p>}
                       </div>
 
                       <div className="flex items-center gap-3 shrink-0">
-                        {assignedBoth && (
+                        {allAssigned && (
                           <span
                             className={`inline-flex items-center gap-1 text-xs font-semibold ${
                               violated ? 'text-rose-700' : 'text-emerald-700'
@@ -524,7 +667,7 @@ export function ConstraintsView({
                         <button
                           type="button"
                           onClick={() => onDeleteConstraint(c.id)}
-                          aria-label="규칙 삭제"
+                          aria-label="묶음 삭제"
                           className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />

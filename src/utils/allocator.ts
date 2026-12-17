@@ -4,6 +4,7 @@ import {
   ClassStat,
   ClassTraitCounts,
   Gender,
+  getConstraintStudentIds,
   PairConstraint,
   Student,
   TraitDefinition,
